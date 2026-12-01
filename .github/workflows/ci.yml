@@ -31,24 +31,44 @@ jobs:
           problems = []
 
           required = [
-              "README.md", "README.ar.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md",
-              "SECURITY.md", "CODE_OF_CONDUCT.md", "incoming/README.md",
+              "README.md", "README.ar.md", "LICENSE", "CHANGELOG.md", "CONTRIBUTING.md", "SECURITY.md",
+              "CODE_OF_CONDUCT.md", "incoming/README.md", "VERSION",
           ]
           for f in required:
               if f not in files:
                   problems.append(f"missing required file: {f}")
+
+          # VERSION is the one place the version lives: it must be valid, CHANGELOG.md must describe it,
+          # and Gradle must read it instead of hard-coding another number.
+          if "VERSION" in files:
+              lines = pathlib.Path("VERSION").read_text(encoding="utf-8").strip().splitlines()
+              version = lines[0].strip() if lines else ""
+              parts = version.split(".")
+              if not re.fullmatch(r"[0-9]+(\.[0-9]+){1,2}", version) or any(int(x) > 99 for x in parts[1:]):
+                  problems.append(f"VERSION must look like 1.2 or 1.2.3 with minor and patch up to 99 (got '{version}')")
+              else:
+                  heading = re.compile(r"^## \[?" + re.escape(version) + r"\]?( |$)", re.M)
+                  if "CHANGELOG.md" in files and not heading.search(pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")):
+                      problems.append(f"CHANGELOG.md has no section '## {version}' (it is used as the release notes)")
+          gradle = pathlib.Path("app/build.gradle.kts")
+          if gradle.exists():
+              gtext = gradle.read_text(encoding="utf-8")
+              if re.search(r'versionName\s*=\s*"', gtext):
+                  problems.append("app/build.gradle.kts hard-codes versionName; it must read the VERSION file")
+              elif "../VERSION" not in gtext:
+                  problems.append("app/build.gradle.kts does not read the VERSION file")
 
           secret = re.compile(r"(\.(jks|keystore|p12|pfx)$)|((^|/)(keystore\.properties|local\.properties|\.env)$)")
           for f in files:
               if secret.search(f):
                   problems.append(f"signing or secret file is tracked: {f}")
 
-          placeholder = re.compile(r"github\.com/(OWNER|YOUR[-_ ]?(NAME|USER(NAME)?))/", re.I)
+          placeholder = re.compile(r"github\.com/(OWNER|YOUR[-_ ]?(NAME|USER(NAME)?))/|<you>|<repo>", re.I)
           for f in files:
               if f.endswith((".md", ".yml", ".yaml", ".kts", ".toml")) and not f.startswith(".github/workflows/"):
                   text = pathlib.Path(f).read_text(encoding="utf-8", errors="replace")
                   if placeholder.search(text):
-                      problems.append(f"placeholder owner left in {f}")
+                      problems.append(f"placeholder owner or link left in {f}")
 
           link = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+\"[^\"]*\")?\)")
           for f in files:

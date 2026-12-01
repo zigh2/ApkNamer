@@ -4,6 +4,15 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+// The version lives in /VERSION (for example "1.12"). versionCode = major * 10000 + minor * 100 + patch, so it always
+// grows with the version. The release workflow computes the same number.
+val appVersion = file("../VERSION").readText().trim()
+val versionParts = appVersion.split(".").map { it.toInt() }
+require(versionParts.size in 2..3 && versionParts.drop(1).all { it in 0..99 }) {
+    "VERSION must look like 1.2 or 1.2.3, with minor and patch numbers up to 99 (got '$appVersion')"
+}
+val appVersionCode = versionParts[0] * 10000 + versionParts.getOrElse(1) { 0 } * 100 + versionParts.getOrElse(2) { 0 }
+
 // Release signing is optional and driven by environment variables (set by the release workflow).
 val keystorePath: String? = System.getenv("KEYSTORE_PATH")
 
@@ -15,8 +24,8 @@ android {
         applicationId = "io.github.apknamer"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11100
-        versionName = "1.11"
+        versionCode = appVersionCode
+        versionName = appVersion
     }
 
     signingConfigs {
@@ -32,7 +41,9 @@ android {
 
     buildTypes {
         release {
-            signingConfig = signingConfigs.findByName("release")
+            // Without a release keystore the minified release build is signed with the debug key, so the published APK is
+            // always the small R8 build (never the larger debug build).
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

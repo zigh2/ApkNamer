@@ -5,6 +5,25 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+## [1.12]
+
+Maintenance release: build, release process and documentation. The app's features are unchanged.
+
+### Fixed
+- `incoming/README.md` was missing after the project was synced (README and CONTRIBUTING link to it, and the repository
+  hygiene check failed). It is back and now describes the current release flow.
+
+### Added
+- `VERSION` file: the single place of the version. `app/build.gradle.kts` reads it.
+- Releases start by themselves when new project files reach `main` with a new version (for example synced with GitHub Zip
+  Sync), and can be started by hand from the Actions tab. Dropping a zip into `incoming/` still works.
+- Repository hygiene check: `VERSION` must be valid, this changelog must have a section for it, and Gradle must read it.
+
+### Changed
+- Releases always publish the minified release build (R8 and resource shrinking), also when no signing key is configured
+  (it is then signed with the debug key). Before, such a run published the larger, unminified debug build.
+- Dependabot: the Kotlin ignore rule also matches the Kotlin plugin id.
+
 ## [1.11]
 
 Maintenance release: documentation, repository and CI/CD changes only. The app itself is unchanged apart from its version number.

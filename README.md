@@ -75,8 +75,10 @@ Because of this policy the app is intended for distribution via GitHub Releases 
 
 ## Publishing a new version (maintainers)
 
-Upload `ApkNamer-vX.Y.zip` to [`incoming/`](incoming/README.md). A workflow replaces the project files,
-runs the tests, builds the APK and publishes a GitHub Release automatically. Details and one-time signing setup: [incoming/README.md](incoming/README.md).
+The version lives in the [`VERSION`](VERSION) file. When a new version reaches `main` (for example synced with GitHub Zip Sync)
+the Release workflow runs the tests, builds the minified release APK and publishes a GitHub Release with one file named
+`ApkNamer-vX.Y.apk`. It can also be started by hand from the Actions tab, or by dropping `ApkNamer-vX.Y.zip` into
+[`incoming/`](incoming/README.md). Details and one-time signing setup: [incoming/README.md](incoming/README.md).
 
 ## Build
 

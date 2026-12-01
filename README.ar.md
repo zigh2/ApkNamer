@@ -13,8 +13,9 @@
 - **لا يستخدم الإنترنت إطلاقاً**، وواجهته عربية وإنجليزية مع دعم كامل لاتجاه RTL.
 
 ## النشر التلقائي
-ارفع ملف `ApkNamer-vX.Y.zip` إلى مجلد `incoming/` فيستبدل GitHub Actions ملفات المشروع كلها، ويشغّل الاختبارات،
-ثم يبني APK وينشره في صفحة Releases باسم يحمل الإصدار، مثل `ApkNamer-v1.10.apk`. آخر نسخة: `releases/latest`.
+رقم الإصدار في الملف [`VERSION`](VERSION). عند وصول إصدار جديد إلى `main` (مثلًا بمزامنة GitHub Zip Sync) يشغّل GitHub Actions الاختبارات،
+ثم يبني APK مُصغَّراً (release) وينشره في صفحة Releases باسم يحمل الإصدار، مثل `ApkNamer-v1.12.apk`. يمكن أيضاً تشغيله يدوياً
+من تبويب Actions، أو برفع ملف `ApkNamer-vX.Y.zip` إلى مجلد `incoming/`. آخر نسخة: `releases/latest`.
 التفاصيل وإعداد التوقيع في [incoming/README.md](incoming/README.md).
 
 ## البناء

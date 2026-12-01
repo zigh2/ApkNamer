@@ -1,18 +1,29 @@
-name: Release from incoming zip
+name: Release
 
-# Drop  incoming/ApkNamer-v1.0.zip  (any name containing vX.Y or vX.Y.Z) into the repo.
-# The workflow replaces the project files with the zip contents, runs the tests, builds the APK,
-# commits the new project state and publishes a GitHub Release with a direct-download APK.
+# Two ways to publish a version. Both end in a GitHub Release with a direct-download APK.
+#
+#  A) New project files reach main (GitHub Zip Sync, plain git, a web upload...):
+#     the workflow builds that state and publishes it when its version has no release yet.
+#     The version comes from the VERSION file, or from versionName in app/build.gradle.kts.
+#  B) A zip is dropped into  incoming/  (for example ApkNamer-v1.12.zip): the workflow
+#     replaces the project with it, builds, commits the new state, removes the zip and publishes.
+#
+# Run it by hand from the Actions tab: leave "zip" empty to release the project as it is.
+# See incoming/README.md.
 
 on:
   push:
     branches: [main]
-    paths: ["incoming/*.zip"]
+    paths: ["incoming/*.zip", "VERSION", "app/build.gradle.kts"]
   workflow_dispatch:
     inputs:
       zip:
-        description: "Zip file name inside incoming/ (leave empty to use the highest version)"
+        description: "Zip file name inside incoming/ (leave empty to release the project as it is)"
         required: false
+      force:
+        description: "Rebuild and re-upload the APK even if this version is already released"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -30,54 +41,96 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Pick the zip and read its version
+      - name: Decide what to release
         id: pick
         env:
+          GH_TOKEN: ${{ github.token }}
           BEFORE: ${{ github.event.before }}
           INPUT_ZIP: ${{ inputs.zip }}
+          FORCE: ${{ inputs.force }}
         run: |
           set -euo pipefail
+          ZERO=0000000000000000000000000000000000000000
+
+          # 1. Is there a zip to consume?
+          NAME=""
           if [ -n "${INPUT_ZIP:-}" ]; then
             NAME="$INPUT_ZIP"
-          else
+          elif [ "${GITHUB_EVENT_NAME}" = "push" ]; then
             CHANGED=""
-            if [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "$ZERO" ]; then
               CHANGED=$(git diff --name-only --diff-filter=AM "$BEFORE" "$GITHUB_SHA" -- 'incoming/*.zip' || true)
-            fi
-            if [ -z "$CHANGED" ] && { [ -z "${BEFORE:-}" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ]; }; then
+            else
               CHANGED=$(ls incoming/*.zip 2>/dev/null || true)
             fi
             NAME=$(echo "$CHANGED" | sed 's#.*/##' | grep -v '^$' | sort -V | tail -n1 || true)
           fi
-          if [ -z "$NAME" ]; then
-            echo "No zip to process (for example, a zip was just deleted)."
-            echo "found=false" >> "$GITHUB_OUTPUT"
-            exit 0
+
+          # 2. Which version?
+          if [ -n "$NAME" ]; then
+            MODE=zip
+            ZIP="incoming/$NAME"
+            if [ ! -f "$ZIP" ]; then echo "::error::$ZIP not found"; exit 1; fi
+            # VERSION file at the top of the zip, or inside a single wrapper folder, else the zip name.
+            VERSION=$(unzip -p "$ZIP" VERSION 2>/dev/null | head -n1 | tr -d '[:space:]' | sed 's/^[vV]//' || true)
+            if [ -z "$VERSION" ]; then
+              INNER=$(unzip -Z1 "$ZIP" | grep -E '^[^/]+/VERSION$' | head -n1 || true)
+              if [ -n "$INNER" ]; then
+                VERSION=$(unzip -p "$ZIP" "$INNER" | head -n1 | tr -d '[:space:]' | sed 's/^[vV]//' || true)
+              fi
+            fi
+            if [ -z "$VERSION" ]; then
+              VERSION=$(echo "$NAME" | grep -oE 'v[0-9]+([._][0-9]+){1,2}' | tail -n1 | sed 's/^v//; s/_/./g' || true)
+            fi
+          else
+            MODE=repo
+            ZIP=""
+            VERSION=""
+            if [ -f VERSION ]; then
+              VERSION=$(head -n1 VERSION | tr -d '[:space:]' | sed 's/^[vV]//')
+            elif [ -f app/build.gradle.kts ]; then
+              VERSION=$(grep -oE 'versionName *= *"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/' || true)
+            fi
+            if [ -z "$VERSION" ]; then
+              echo "::error::No version found: add a VERSION file (for example 1.12) or set versionName in app/build.gradle.kts"
+              exit 1
+            fi
           fi
-          ZIP="incoming/$NAME"
-          if [ ! -f "$ZIP" ]; then
-            echo "::error::$ZIP not found"; exit 1
-          fi
-          VERSION=$(echo "$NAME" | grep -oE 'v[0-9]+(\.[0-9]+){1,2}' | tail -n1 | sed 's/^v//' || true)
-          if [ -z "$VERSION" ]; then
-            echo "::error::The zip name must contain a version such as v1.0 (got: $NAME)"; exit 1
+          if ! echo "$VERSION" | grep -qE '^[0-9]+(\.[0-9]+){1,2}$'; then
+            echo "::error::No valid version found (a VERSION file or a name like ApkNamer-v1.12.zip). Got: '$VERSION'"
+            exit 1
           fi
           IFS=. read -r MAJOR MINOR PATCH <<< "$VERSION"
-          CODE=$(( MAJOR * 10000 + ${MINOR:-0} * 100 + ${PATCH:-0} ))
+          if [ $(( 10#${MINOR:-0} )) -gt 99 ] || [ $(( 10#${PATCH:-0} )) -gt 99 ]; then
+            echo "::error::Minor and patch numbers must be 99 or less (got $VERSION): the Android versionCode is major*10000 + minor*100 + patch"
+            exit 1
+          fi
+          CODE=$(( 10#$MAJOR * 10000 + 10#${MINOR:-0} * 100 + 10#${PATCH:-0} ))
+          TAG="v$VERSION"
+
+          # 3. Releasing the project as it is: do nothing when this version is already published.
+          FOUND=true
+          if [ "$MODE" = "repo" ] && [ "${FORCE:-false}" != "true" ] && gh release view "$TAG" >/dev/null 2>&1; then
+            FOUND=false
+            echo "Release $TAG already exists; nothing to do. (Bump VERSION, or run by hand with force.)"
+          fi
+
           {
-            echo "found=true"
+            echo "found=$FOUND"
+            echo "mode=$MODE"
             echo "zip=$ZIP"
             echo "name=$NAME"
             echo "version=$VERSION"
             echo "code=$CODE"
+            echo "tag=$TAG"
           } >> "$GITHUB_OUTPUT"
+          echo "Mode: $MODE, version: $VERSION (code $CODE), release needed: $FOUND"
 
-      - name: Replace project files with the zip contents
-        if: steps.pick.outputs.found == 'true'
+      - name: Replace the project with the zip contents
+        if: steps.pick.outputs.found == 'true' && steps.pick.outputs.mode == 'zip'
         env:
           ZIP: ${{ steps.pick.outputs.zip }}
           VERSION: ${{ steps.pick.outputs.version }}
-          CODE: ${{ steps.pick.outputs.code }}
         run: |
           set -euo pipefail
           TMP=$(mktemp -d)
@@ -89,14 +142,32 @@ jobs:
           if ! ls "$SRC"/settings.gradle* >/dev/null 2>&1; then
             echo "::error::The zip does not look like the project (settings.gradle* not found at its root)"; exit 1
           fi
-          # Wipe the old project but keep git data, the incoming archive and the workflows.
+          # Wipe the old project but keep git data, the incoming archive and the workflows
+          # (a workflow run cannot change workflow files; GitHub Zip Sync can, with a token that has the Workflows permission).
           find . -mindepth 1 -maxdepth 1 ! -name .git ! -name incoming ! -name .github -exec rm -rf {} +
           if [ -d .github ]; then
             find .github -mindepth 1 -maxdepth 1 ! -name workflows -exec rm -rf {} +
           fi
           rsync -a --exclude='/incoming' --exclude='/.github/workflows' --exclude='/.git' "$SRC"/ ./
-          # Stamp the version from the zip name into the Gradle config.
-          sed -i -E "s/versionName = \".*\"/versionName = \"${VERSION}\"/; s/versionCode = [0-9]+/versionCode = ${CODE}/" app/build.gradle.kts
+          # The VERSION file always matches the version the release is tagged with.
+          echo "$VERSION" > VERSION
+
+      - name: Stamp a hard-coded version (legacy fallback)
+        if: steps.pick.outputs.found == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.version }}
+          CODE: ${{ steps.pick.outputs.code }}
+        run: |
+          set -euo pipefail
+          # Only for projects that still hard-code versionName in Gradle (this project reads the VERSION file, so nothing matches).
+          # It makes the APK match the tag; in repo mode it only changes the runner, not the repository.
+          if grep -qE 'versionName *= *"' app/build.gradle.kts; then
+            CURRENT=$(grep -oE 'versionName *= *"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+            if [ "$CURRENT" != "$VERSION" ]; then
+              echo "::warning::app/build.gradle.kts says versionName $CURRENT but the release is $VERSION; the APK is built as $VERSION."
+            fi
+            sed -i -E "s/versionName = \".*\"/versionName = \"${VERSION}\"/; s/versionCode = [0-9]+/versionCode = ${CODE}/" app/build.gradle.kts
+          fi
 
       - uses: actions/setup-java@v5
         if: steps.pick.outputs.found == 'true'
@@ -133,15 +204,16 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           set -euo pipefail
-          if [ "${{ steps.sign.outputs.signed }}" = "true" ]; then TASK=assembleRelease; DIR=release; else TASK=assembleDebug; DIR=debug; fi
-          gradle testDebugUnitTest "$TASK" --stacktrace
-          APK=$(ls app/build/outputs/apk/$DIR/*.apk | head -n1)
+          # Always the minified release build (R8 and resource shrinking). Without a keystore it is signed with the
+          # debug key (see app/build.gradle.kts), so the published APK is never the larger debug build.
+          gradle testDebugUnitTest assembleRelease --stacktrace
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n1)
           mkdir -p "$RUNNER_TEMP/dist"
-          # One asset per release, named with the version: ApkNamer-v1.10.apk
+          # One asset per release, named with the version: ApkNamer-v1.12.apk
           cp "$APK" "$RUNNER_TEMP/dist/ApkNamer-v${VERSION}.apk"
 
       - name: Commit the new project state
-        if: steps.pick.outputs.found == 'true'
+        if: steps.pick.outputs.found == 'true' && steps.pick.outputs.mode == 'zip'
         env:
           VERSION: ${{ steps.pick.outputs.version }}
           NAME: ${{ steps.pick.outputs.name }}
@@ -177,11 +249,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.pick.outputs.version }}
-          NAME: ${{ steps.pick.outputs.name }}
+          TAG: ${{ steps.pick.outputs.tag }}
           SIGNED: ${{ steps.sign.outputs.signed }}
         run: |
           set -euo pipefail
-          TAG="v${VERSION}"
           FILE="ApkNamer-v${VERSION}.apk"
           # Release notes: the CHANGELOG.md section of this version, then the checksum of the APK.
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
@@ -193,18 +264,18 @@ jobs:
               on { print }
             ' CHANGELOG.md | sed '/./,$!d' || true
           } > "$NOTES_FILE"
-          if [ ! -s "$NOTES_FILE" ]; then echo "Built automatically from incoming/${NAME}." > "$NOTES_FILE"; fi
+          if [ ! -s "$NOTES_FILE" ]; then echo "Version ${VERSION}." > "$NOTES_FILE"; fi
           SHA=$(sha256sum "$RUNNER_TEMP/dist/$FILE" | cut -d' ' -f1)
           {
             echo
             echo "**SHA-256** of \`${FILE}\`: \`${SHA}\`"
             if [ "$SIGNED" != "true" ]; then
               echo
-              echo "> Debug-signed build: no release keystore is configured, so this APK cannot be installed over a build signed with another key."
+              echo "> Debug-signed build: no release keystore is configured, so this APK cannot be installed over a build signed with another key. See incoming/README.md."
             fi
           } >> "$NOTES_FILE"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            # Keep exactly one APK per release: remove any other uploaded asset (e.g. from older versions of this workflow).
+            # Keep exactly one APK per release: remove any other uploaded asset.
             for ASSET in $(gh release view "$TAG" --json assets --jq '.assets[].name'); do
               if [ "$ASSET" != "$FILE" ]; then gh release delete-asset "$TAG" "$ASSET" --yes; fi
             done
@@ -215,6 +286,6 @@ jobs:
           fi
           {
             echo "### APK Namer $TAG published"
-            echo "Download: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${FILE}"
-            echo "Latest release page: https://github.com/${GITHUB_REPOSITORY}/releases/latest"
+            echo "Latest release: https://github.com/${GITHUB_REPOSITORY}/releases/latest"
+            echo "This version: https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${FILE}"
           } >> "$GITHUB_STEP_SUMMARY"

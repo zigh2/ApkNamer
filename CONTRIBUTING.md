@@ -17,7 +17,7 @@ Thanks for helping improve APK Namer!
 ## What CI checks
 Every push to `main` and every pull request runs:
 - unit tests, Android lint (it fails on errors) and a debug build;
-- a repository hygiene check: required files exist, no placeholder owner such as `OWNER` is left in the docs, no keystore or `local.properties` is tracked, and relative links in Markdown files point to existing files.
+- a repository hygiene check: required files exist (including `VERSION`), `VERSION` is valid and has a section in `CHANGELOG.md`, Gradle reads the version from it, no placeholder owner such as `OWNER` is left in the docs, no keystore or `local.properties` is tracked, and relative links in Markdown files point to existing files.
 
 ## Adding support for a new package format
 1. Add the type/extension aliases in `domain/Models.kt`.
